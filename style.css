@@ -4,109 +4,25 @@ body {
   font-family: monospace;
   background: #1e1e1e;
   color: #d4d4d4;
+  overflow: hidden;
 }
 
-#app {
-  display: grid;
-  grid-template-columns: 200px 1fr 1fr;
-  gap: 0.5rem;
+#desktop {
+  width: 100vw;
+  height: 100vh;
+  position: relative;
+}
+
+/* ウィンドウ内のレイアウト */
+.editor-window,
+.preview-window,
+.terminal-window {
+  display: flex;
+  flex-direction: column;
   height: 100%;
-  padding: 0.5rem;
-  box-sizing: border-box;
 }
 
-/* サイドバー */
-.sidebar {
-  background: #252526;
-  border-radius: 4px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.sidebar-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0.5rem;
-  border-bottom: 1px solid #333;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-}
-
-.sidebar-header button {
-  background: none;
-  border: 1px solid #555;
-  color: #d4d4d4;
-  cursor: pointer;
-  border-radius: 3px;
-  width: 24px;
-  height: 24px;
-}
-
-#file-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-}
-
-#file-list li {
-  padding: 0.4rem 0.8rem;
-  cursor: pointer;
-  font-size: 0.9rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#file-list li:hover {
-  background: #2a2d2e;
-}
-
-#file-list li.active {
-  background: #094771;
-  color: #fff;
-}
-
-/* エディタ */
-.editor {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-.editor-header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.25rem 0.5rem;
-  background: #252526;
-  border-radius: 4px;
-}
-
-#current-filename {
-  flex: 1;
-  font-size: 0.9rem;
-}
-
-.editor-header button {
-  background: #0e639c;
-  border: none;
-  color: #fff;
-  padding: 0.25rem 0.75rem;
-  cursor: pointer;
-  border-radius: 3px;
-}
-
-#delete-file-btn {
-  background: none;
-  border: 1px solid #555;
-  color: #d4d4d4;
-}
-
-textarea {
+.editor-window textarea {
   flex: 1;
   resize: none;
   padding: 0.5rem;
@@ -115,13 +31,34 @@ textarea {
   color: #d4d4d4;
   border: 1px solid #333;
   border-radius: 4px;
+  margin: 0.5rem;
+  box-sizing: border-box;
 }
 
-/* プレビュー */
-.preview iframe {
+.editor-toolbar {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  align-items: center;
+}
+
+.editor-toolbar button {
+  background: #0e639c;
+  border: none;
+  color: #fff;
+  padding: 0.25rem 0.75rem;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.preview-window iframe {
+  flex: 1;
   width: 100%;
-  height: 100%;
-  border: 1px solid #333;
-  border-radius: 4px;
+  border: none;
   background: #fff;
+}
+
+.terminal-window .xterm {
+  padding: 0.5rem;
+  height: 100%;
 }
