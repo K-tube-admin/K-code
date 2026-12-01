@@ -1,10 +1,9 @@
 import { WebContainer } from '@webcontainer/api';
-import { openDB } from 'idb';
+import { createFS } from 'idb-vfs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WindowManager } from 'deskpane';
 
-// deskpane と xterm の CSS
 import 'deskpane/styles/deskpane.css';
 import 'deskpane/styles/deskpane-desktop.css';
 import 'deskpane/styles/deskpane-workspace.css';
@@ -12,13 +11,15 @@ import 'deskpane/styles/deskpane-taskview.css';
 import 'deskpane/themes/light.css';
 import '@xterm/xterm/css/xterm.css';
 
-/** @type {WebContainer} */
 let webcontainerInstance;
-/** @type {WindowManager} */
 let wm;
+let vfs;
+let activeFileId = null;
+let activeFilePath = '/index.js';
 
+// デフォルトのファイル群（初回のみVFSに投入）
 const DEFAULT_FILES = {
-  'index.js': `
+  '/index.js': `
 import { createServer } from 'node:http';
 const server = createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -30,31 +31,118 @@ server.listen(3000, () => {
 `.trim(),
 };
 
-const dbPromise = openDB('web-os-db', 1, {
-  upgrade(db) { db.createObjectStore('settings'); },
-});
-
-let files = { ...DEFAULT_FILES };
-let activeFile = 'index.js';
-
-async function saveFiles() {
-  const db = await dbPromise;
-  await db.put('settings', files, 'files');
-  await db.put('settings', activeFile, 'activeFile');
-}
-
 async function main() {
-  // 1. IndexedDB復元
-  const db = await dbPromise;
-  const savedFiles = await db.get('settings', 'files');
-  const savedActive = await db.get('settings', 'activeFile');
-  if (savedFiles) files = savedFiles;
-  if (savedActive && files[savedActive] !== undefined) activeFile = savedActive;
-  else if (!files[activeFile]) activeFile = Object.keys(files)[0];
+  // 1. VFS 初期化
+  vfs = await createFS({ sessionId: 'web-os' });
 
-  // 2. WebContainer 起動
+  // 2. 既存ファイルのマイグレーション（VFSが空の場合のみ）
+  const rootChildren = await vfs.listChildren(null);
+  if (rootChildren.length === 0) {
+    for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
+      const file = await vfs.createFile(path, contents);
+      if (path === '/index.js') activeFileId = file.id;
+    }
+  } else {
+    // 既存の /index.js を探す
+    const findIndex = rootChildren.find(c => c.name === 'index.js');
+    if (findIndex) activeFileId = findIndex.id;
+  }
+
+  // 3. WebContainer 起動
   webcontainerInstance = await WebContainer.boot();
 
+  // 4. VFSの内容をWebContainerにマウント
+  await syncVfsToWebContainer();
+
+  // 5. deskpane 初期化
+  wm = new WindowManager({
+    container: document.querySelector('#desktop'),
+    isolated: true,
+  });
+
+  // 6. エクスプローラウィンドウ
+  const explorerEl = await createExplorerElement();
+  wm.open({
+    id: 'explorer',
+    title: 'Explorer',
+    content: explorerEl,
+    x: 20, y: 20,
+    width: 300, height: 500,
+  });
+
+  // 7. エディタウィンドウ
+  const editorEl = await createEditorElement();
+  wm.open({
+    id: 'editor',
+    title: 'Editor',
+    content: editorEl,
+    x: 340, y: 20,
+    width: 640, height: 500,
+  });
+
+  // 8. プレビューウィンドウ
+  const previewEl = document.createElement('div');
+  previewEl.className = 'preview-window';
+  const iframe = document.createElement('iframe');
+  iframe.id = 'preview-iframe';
+  previewEl.appendChild(iframe);
+  wm.open({
+    id: 'preview',
+    title: 'Preview',
+    content: previewEl,
+    x: 1000, y: 20,
+    width: 640, height: 500,
+  });
+
+  // 9. ターミナルウィンドウ
+  const terminalEl = createTerminalElement();
+  wm.open({
+    id: 'terminal',
+    title: 'Terminal',
+    content: terminalEl,
+    x: 340, y: 540,
+    width: 640, height: 280,
+  });
+
+  // 10. Run ボタン（エディタ内）
+  editorEl.querySelector('#run-btn').addEventListener('click', async () => {
+    const installProcess = await webcontainerInstance.spawn('npm', ['install']);
+    installProcess.output.pipeTo(new WritableStream({ write() {} }));
+    if (await installProcess.exit !== 0) return;
+
+    await webcontainerInstance.spawn('npm', ['start']);
+    webcontainerInstance.on('server-ready', (port, url) => {
+      iframe.src = url;
+    });
+  });
+
+  // 11. VFSイベント → WebContainer 同期
+  vfs.on('FILE_CREATED', async (e) => {
+    const content = await vfs.readFile(e.detail.file.id);
+    await webcontainerInstance.fs.writeFile(e.detail.file.path, content);
+    refreshExplorer();
+  });
+  vfs.on('FILE_UPDATED', async (e) => {
+    const content = await vfs.readFile(e.detail.file.id);
+    await webcontainerInstance.fs.writeFile(e.detail.file.path, content);
+  });
+  vfs.on('FILE_DELETED', async (e) => {
+    await webcontainerInstance.fs.rm(e.detail.file.path).catch(() => {});
+    refreshExplorer();
+  });
+  vfs.on('FOLDER_CREATED', async (e) => {
+    await webcontainerInstance.fs.mkdir(e.detail.folder.path, { recursive: true }).catch(() => {});
+    refreshExplorer();
+  });
+  vfs.on('FOLDER_DELETED', async (e) => {
+    await webcontainerInstance.fs.rm(e.detail.folder.path, { recursive: true }).catch(() => {});
+    refreshExplorer();
+  });
+}
+
+// VFS全体をWebContainerに反映（マウント用）
+async function syncVfsToWebContainer() {
+  const allPaths = await getAllVfsPaths();
   const mountFiles = {
     'package.json': {
       file: {
@@ -65,90 +153,136 @@ async function main() {
       },
     },
   };
-  for (const [name, contents] of Object.entries(files)) {
-    mountFiles[name] = { file: { contents } };
+  for (const path of allPaths) {
+    if (path.endsWith('/')) continue; // フォルダはスキップ（mkdirで別途処理）
+    const node = await findNodeByPath(path);
+    if (node && node.type === 'file') {
+      const content = await vfs.readFile(node.id);
+      mountFiles[path.slice(1)] = { file: { contents: content } };
+    }
   }
   await webcontainerInstance.mount(mountFiles);
-
-  // 3. deskpane 初期化
-  wm = new WindowManager({
-    container: document.querySelector('#desktop'),
-    isolated: true,
-  });
-
-  // 4. エディタウィンドウを開く
-  const editorEl = createEditorElement();
-  wm.open({
-    id: 'editor',
-    title: 'Editor',
-    content: editorEl,
-    x: 40, y: 40,
-    width: 640, height: 480,
-  });
-
-  // 5. プレビューウィンドウを開く
-  const previewEl = document.createElement('div');
-  previewEl.className = 'preview-window';
-  const iframe = document.createElement('iframe');
-  iframe.id = 'preview-iframe';
-  previewEl.appendChild(iframe);
-  wm.open({
-    id: 'preview',
-    title: 'Preview',
-    content: previewEl,
-    x: 720, y: 40,
-    width: 640, height: 480,
-  });
-
-  // 6. ターミナルウィンドウを開く
-  const terminalEl = createTerminalElement();
-  wm.open({
-    id: 'terminal',
-    title: 'Terminal',
-    content: terminalEl,
-    x: 40, y: 560,
-    width: 640, height: 320,
-  });
-
-  // 7. Run ボタン
-  editorEl.querySelector('#run-btn').addEventListener('click', async () => {
-    const installProcess = await webcontainerInstance.spawn('npm', ['install']);
-    installProcess.output.pipeTo(new WritableStream({
-      write(data) { /* ターミナルにも流すならここでwrite */ },
-    }));
-    if (await installProcess.exit !== 0) return;
-
-    await webcontainerInstance.spawn('npm', ['start']);
-    webcontainerInstance.on('server-ready', (port, url) => {
-      iframe.src = url;
-    });
-  });
+  // フォルダ構造をmkdirで作成
+  for (const path of allPaths) {
+    if (path.endsWith('/')) {
+      await webcontainerInstance.fs.mkdir(path.slice(0, -1), { recursive: true }).catch(() => {});
+    }
+  }
 }
 
-function createEditorElement() {
+// VFS内の全パスを再帰的に取得
+async function getAllVfsPaths(folderId = null, prefix = '/') {
+  const paths = [];
+  const children = await vfs.listChildren(folderId);
+  for (const child of children) {
+    const childPath = prefix + child.name;
+    if (child.type === 'folder') {
+      paths.push(childPath + '/');
+      paths.push(...await getAllVfsPaths(child.id, childPath + '/'));
+    } else {
+      paths.push(childPath);
+    }
+  }
+  return paths;
+}
+
+async function findNodeByPath(path) {
+  const parts = path.split('/').filter(Boolean);
+  let currentId = null;
+  for (let i = 0; i < parts.length; i++) {
+    const children = await vfs.listChildren(currentId);
+    const found = children.find(c => c.name === parts[i]);
+    if (!found) return null;
+    if (i === parts.length - 1) return found;
+    currentId = found.id;
+  }
+  return null;
+}
+
+// エクスプローラ
+async function createExplorerElement() {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'explorer-window';
+  wrapper.id = 'explorer-window';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'explorer-toolbar';
+  const newFileBtn = document.createElement('button');
+  newFileBtn.textContent = '+ File';
+  newFileBtn.addEventListener('click', async () => {
+    const name = prompt('File name:');
+    if (!name) return;
+    const path = '/' + name;
+    await vfs.createFile(path, '');
+  });
+  toolbar.appendChild(newFileBtn);
+  wrapper.appendChild(toolbar);
+
+  const listEl = document.createElement('ul');
+  listEl.id = 'explorer-list';
+  listEl.className = 'explorer-list';
+  wrapper.appendChild(listEl);
+
+  await refreshExplorerList(listEl);
+  return wrapper;
+}
+
+async function refreshExplorer() {
+  const listEl = document.querySelector('#explorer-list');
+  if (listEl) await refreshExplorerList(listEl);
+}
+
+async function refreshExplorerList(listEl) {
+  listEl.innerHTML = '';
+  const children = await vfs.listChildren(null);
+  for (const child of children) {
+    const li = document.createElement('li');
+    li.textContent = (child.type === 'folder' ? '📁 ' : '📄 ') + child.name;
+    li.style.cursor = 'pointer';
+    li.style.padding = '0.25rem 0.5rem';
+    if (child.id === activeFileId) li.style.background = '#094771';
+    li.addEventListener('dblclick', async () => {
+      if (child.type === 'file') {
+        activeFileId = child.id;
+        activeFilePath = '/' + child.name;
+        const content = await vfs.readFile(child.id);
+        const textarea = document.querySelector('#editor-textarea');
+        if (textarea) textarea.value = content;
+        const filenameSpan = document.querySelector('#editor-filename');
+        if (filenameSpan) filenameSpan.textContent = child.name;
+        await refreshExplorerList(listEl);
+      }
+    });
+    listEl.appendChild(li);
+  }
+}
+
+// エディタ
+async function createEditorElement() {
   const wrapper = document.createElement('div');
   wrapper.className = 'editor-window';
 
   const toolbar = document.createElement('div');
   toolbar.className = 'editor-toolbar';
-
   const filenameSpan = document.createElement('span');
-  filenameSpan.textContent = activeFile;
+  filenameSpan.id = 'editor-filename';
+  filenameSpan.textContent = 'index.js';
   filenameSpan.style.flex = '1';
-
   const runBtn = document.createElement('button');
   runBtn.id = 'run-btn';
   runBtn.textContent = 'Run';
-
   toolbar.appendChild(filenameSpan);
   toolbar.appendChild(runBtn);
 
   const textarea = document.createElement('textarea');
-  textarea.value = files[activeFile] ?? '';
+  textarea.id = 'editor-textarea';
+  if (activeFileId) {
+    textarea.value = await vfs.readFile(activeFileId);
+  }
   textarea.addEventListener('input', async () => {
-    files[activeFile] = textarea.value;
-    await saveFiles();
-    await webcontainerInstance.fs.writeFile(`/${activeFile}`, textarea.value);
+    if (activeFileId) {
+      await vfs.updateFile(activeFileId, textarea.value);
+    }
   });
 
   wrapper.appendChild(toolbar);
@@ -156,26 +290,18 @@ function createEditorElement() {
   return wrapper;
 }
 
+// ターミナル（既存と同じ）
 function createTerminalElement() {
   const wrapper = document.createElement('div');
   wrapper.className = 'terminal-window';
-
-  const terminal = new Terminal({
-    convertEol: true,
-    cursorBlink: true,
-  });
+  const terminal = new Terminal({ convertEol: true, cursorBlink: true });
   const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open(wrapper);
   fitAddon.fit();
-
-  // jsh シェル起動 → ターミナル接続
   startShell(terminal).catch(console.error);
-
-  // リサイズ対応
   const ro = new ResizeObserver(() => fitAddon.fit());
   ro.observe(wrapper);
-
   return wrapper;
 }
 
@@ -183,13 +309,9 @@ async function startShell(terminal) {
   const shellProcess = await webcontainerInstance.spawn('jsh', {
     terminal: { cols: terminal.cols, rows: terminal.rows },
   });
-
-  shellProcess.output.pipeTo(
-    new WritableStream({
-      write(data) { terminal.write(data); },
-    })
-  );
-
+  shellProcess.output.pipeTo(new WritableStream({
+    write(data) { terminal.write(data); },
+  }));
   const input = shellProcess.input.getWriter();
   terminal.onData((data) => input.write(data));
 }
