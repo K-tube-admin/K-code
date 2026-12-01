@@ -52,14 +52,17 @@ async function main() {
   });
 
   // 4. 「Run」ボタンで npm install → npm start を実行
-  runBtn.addEventListener('click', async () => {
-    // 依存関係のインストール（今回は依存なしだが、プロセスとしては実行）
-    const installProcess = await webcontainerInstance.spawn('npm', ['install']);
-    installProcess.output.pipeTo(new WritableStream({
-      write(data) {
-        console.log('[npm install]', data);
-      },
-    }));
+const startProcess = await webcontainerInstance.spawn('npm', ['start']);
+startProcess.output.pipeTo(new WritableStream({
+  write(data) {
+    console.log('[npm start]', data);
+  },
+}));
+
+webcontainerInstance.on('server-ready', (port, url) => {
+  console.log(`Server ready at ${url}`);
+  previewIframe.src = url;
+});
 
     const installExitCode = await installProcess.exit;
     if (installExitCode !== 0) {
