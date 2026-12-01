@@ -3,6 +3,7 @@ import { createFS } from 'idb-vfs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WindowManager } from 'deskpane';
+import { openDB } from 'idb'; // activeFileId の永続化用
 
 import 'deskpane/styles/deskpane.css';
 import 'deskpane/styles/deskpane-desktop.css';
@@ -17,7 +18,6 @@ let vfs;
 let activeFileId = null;
 let activeFilePath = '/index.js';
 
-// デフォルトのファイル群（初回のみVFSに投入）
 const DEFAULT_FILES = {
   '/index.js': `
 import { createServer } from 'node:http';
@@ -31,26 +31,35 @@ server.listen(3000, () => {
 `.trim(),
 };
 
+// activeFileId を保存するための IndexedDB
+const stateDb = openDB('web-os-state', 1, {
+  upgrade(db) { db.createObjectStore('state'); },
+});
+
 async function main() {
   // 1. VFS 初期化
   vfs = await createFS({ sessionId: 'web-os' });
 
-  // 2. 既存ファイルのマイグレーション（VFSが空の場合のみ）
-// 2. 既存ファイルのマイグレーション（VFSが空の場合のみ）
-// listChildren(null) は使わず、直接 createFile を試みる
-for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
-  try {
-    const file = await vfs.createFile(path, contents);
-    if (path === '/index.js') activeFileId = file.id;
-  } catch (e) {
-    // 既に存在する場合は、既存ファイルのIDを取得する必要がある
-    // ここでは簡易的に、パスからファイルを探す処理を入れる
-    console.warn(`File ${path} already exists, skipping creation.`);
+  // 2. デフォルトファイルの投入（既存ならスキップ）
+  for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
+    try {
+      const file = await vfs.createFile(path, contents);
+      if (path === '/index.js') activeFileId = file.id;
+    } catch (e) {
+      console.warn(`File ${path} already exists, skipping creation.`);
+      // 既存ファイルのIDを IndexedDB から復元
+      const db = await stateDb;
+      const savedId = await db.get('state', `id:${path}`);
+      if (savedId) {
+        if (path === '/index.js') activeFileId = savedId;
+      }
+    }
   }
-} else {
-    // 既存の /index.js を探す
-    const findIndex = rootChildren.find(c => c.name === 'index.js');
-    if (findIndex) activeFileId = findIndex.id;
+
+  // 新規作成したファイルのIDを保存
+  const db = await stateDb;
+  if (activeFileId) {
+    await db.put('state', activeFileId, 'id:/index.js');
   }
 
   // 3. WebContainer 起動
@@ -109,7 +118,7 @@ for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
     width: 640, height: 280,
   });
 
-  // 10. Run ボタン（エディタ内）
+  // 10. Run ボタン
   editorEl.querySelector('#run-btn').addEventListener('click', async () => {
     const installProcess = await webcontainerInstance.spawn('npm', ['install']);
     installProcess.output.pipeTo(new WritableStream({ write() {} }));
@@ -146,8 +155,8 @@ for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
 }
 
 // VFS全体をWebContainerに反映（マウント用）
+// listChildren(null) を使わず、既知のファイルのみを対象にする
 async function syncVfsToWebContainer() {
-  const allPaths = await getAllVfsPaths();
   const mountFiles = {
     'package.json': {
       file: {
@@ -158,50 +167,21 @@ async function syncVfsToWebContainer() {
       },
     },
   };
-  for (const path of allPaths) {
-    if (path.endsWith('/')) continue; // フォルダはスキップ（mkdirで別途処理）
-    const node = await findNodeByPath(path);
-    if (node && node.type === 'file') {
-      const content = await vfs.readFile(node.id);
-      mountFiles[path.slice(1)] = { file: { contents: content } };
+
+  // 既知のパスについて、VFSに存在するか try/catch で確認
+  for (const path of Object.keys(DEFAULT_FILES)) {
+    try {
+      // パスからファイルを探す手段がないため、activeFileId 経由で読む
+      if (path === '/index.js' && activeFileId) {
+        const content = await vfs.readFile(activeFileId);
+        mountFiles['index.js'] = { file: { contents: content } };
+      }
+    } catch (e) {
+      console.warn(`Could not read ${path} for mounting`, e);
     }
   }
+
   await webcontainerInstance.mount(mountFiles);
-  // フォルダ構造をmkdirで作成
-  for (const path of allPaths) {
-    if (path.endsWith('/')) {
-      await webcontainerInstance.fs.mkdir(path.slice(0, -1), { recursive: true }).catch(() => {});
-    }
-  }
-}
-
-// VFS内の全パスを再帰的に取得
-async function getAllVfsPaths(folderId = null, prefix = '/') {
-  const paths = [];
-  const children = await vfs.listChildren(folderId);
-  for (const child of children) {
-    const childPath = prefix + child.name;
-    if (child.type === 'folder') {
-      paths.push(childPath + '/');
-      paths.push(...await getAllVfsPaths(child.id, childPath + '/'));
-    } else {
-      paths.push(childPath);
-    }
-  }
-  return paths;
-}
-
-async function findNodeByPath(path) {
-  const parts = path.split('/').filter(Boolean);
-  let currentId = null;
-  for (let i = 0; i < parts.length; i++) {
-    const children = await vfs.listChildren(currentId);
-    const found = children.find(c => c.name === parts[i]);
-    if (!found) return null;
-    if (i === parts.length - 1) return found;
-    currentId = found.id;
-  }
-  return null;
 }
 
 // エクスプローラ
@@ -218,7 +198,13 @@ async function createExplorerElement() {
     const name = prompt('File name:');
     if (!name) return;
     const path = '/' + name;
-    await vfs.createFile(path, '');
+    try {
+      const file = await vfs.createFile(path, '');
+      const db = await stateDb;
+      await db.put('state', file.id, `id:${path}`);
+    } catch (e) {
+      alert(`Could not create file: ${e.message}`);
+    }
   });
   toolbar.appendChild(newFileBtn);
   wrapper.appendChild(toolbar);
@@ -237,26 +223,31 @@ async function refreshExplorer() {
   if (listEl) await refreshExplorerList(listEl);
 }
 
+// listChildren(null) を使わない簡易版：既知のファイルのみ表示
 async function refreshExplorerList(listEl) {
   listEl.innerHTML = '';
-  const children = await vfs.listChildren(null);
-  for (const child of children) {
+  const db = await stateDb;
+  const keys = await db.getAllKeys('state');
+  const knownPaths = keys
+    .filter(k => k.startsWith('id:'))
+    .map(k => k.slice(3));
+
+  for (const path of knownPaths) {
     const li = document.createElement('li');
-    li.textContent = (child.type === 'folder' ? '📁 ' : '📄 ') + child.name;
+    li.textContent = '📄 ' + path.slice(1);
     li.style.cursor = 'pointer';
     li.style.padding = '0.25rem 0.5rem';
-    if (child.id === activeFileId) li.style.background = '#094771';
+    const id = await db.get('state', `id:${path}`);
+    if (id === activeFileId) li.style.background = '#094771';
     li.addEventListener('dblclick', async () => {
-      if (child.type === 'file') {
-        activeFileId = child.id;
-        activeFilePath = '/' + child.name;
-        const content = await vfs.readFile(child.id);
-        const textarea = document.querySelector('#editor-textarea');
-        if (textarea) textarea.value = content;
-        const filenameSpan = document.querySelector('#editor-filename');
-        if (filenameSpan) filenameSpan.textContent = child.name;
-        await refreshExplorerList(listEl);
-      }
+      activeFileId = id;
+      activeFilePath = path;
+      const content = await vfs.readFile(id);
+      const textarea = document.querySelector('#editor-textarea');
+      if (textarea) textarea.value = content;
+      const filenameSpan = document.querySelector('#editor-filename');
+      if (filenameSpan) filenameSpan.textContent = path.slice(1);
+      await refreshExplorerList(listEl);
     });
     listEl.appendChild(li);
   }
@@ -295,7 +286,7 @@ async function createEditorElement() {
   return wrapper;
 }
 
-// ターミナル（既存と同じ）
+// ターミナル
 function createTerminalElement() {
   const wrapper = document.createElement('div');
   wrapper.className = 'terminal-window';
