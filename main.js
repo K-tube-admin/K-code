@@ -5,8 +5,11 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WindowManager } from 'deskpane';
 
 // deskpane と xterm の CSS
-import 'deskpane/dist/styles/deskpane.css';
-import 'deskpane/dist/themes/light.css';
+import 'deskpane/styles/deskpane.css';
+import 'deskpane/styles/deskpane-desktop.css';
+import 'deskpane/styles/deskpane-workspace.css';
+import 'deskpane/styles/deskpane-taskview.css';
+import 'deskpane/themes/light.css';
 import '@xterm/xterm/css/xterm.css';
 
 /** @type {WebContainer} */
