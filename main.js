@@ -23,11 +23,20 @@ const files = {
       }, null, 2),
     },
   },
-  'index.js': {
-    file: {
-      contents: 'console.log("Hello from WebContainer!");',
-    },
+'index.js': {
+  file: {
+    contents: `
+      import { createServer } from 'node:http';
+      const server = createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<h1>Hello from WebContainer Server!</h1>');
+      });
+      server.listen(3000, () => {
+        console.log('Server running at http://localhost:3000');
+      });
+    `,
   },
+},
 };
 
 async function main() {
