@@ -1,0 +1,72 @@
+import { WebContainer } from '@webcontainer/api';
+
+/** @type {WebContainer} */
+let webcontainerInstance;
+
+/** @type {HTMLTextAreaElement} */
+const codeEditor = document.querySelector('#code-editor');
+/** @type {HTMLIFrameElement} */
+const previewIframe = document.querySelector('#preview-iframe');
+/** @type {HTMLButtonElement} */
+const runBtn = document.querySelector('#run-btn');
+
+// 初回起動時のファイルシステム（最小限のNodeプロジェクト）
+const files = {
+  'package.json': {
+    file: {
+      contents: JSON.stringify({
+        name: 'web-os-app',
+        type: 'module',
+        scripts: {
+          start: 'node index.js',
+        },
+      }, null, 2),
+    },
+  },
+  'index.js': {
+    file: {
+      contents: 'console.log("Hello from WebContainer!");',
+    },
+  },
+};
+
+async function main() {
+  // 1. WebContainerを起動（プロジェクト内で一度だけ）
+  webcontainerInstance = await WebContainer.boot();
+
+  // 2. 初期ファイルをマウント
+  await webcontainerInstance.mount(files);
+
+  // 3. エディタの内容をコンテナ内の index.js に同期
+  codeEditor.addEventListener('input', async () => {
+    await webcontainerInstance.fs.writeFile('/index.js', codeEditor.value);
+  });
+
+  // 4. 「Run」ボタンで npm install → npm start を実行
+  runBtn.addEventListener('click', async () => {
+    // 依存関係のインストール（今回は依存なしだが、プロセスとしては実行）
+    const installProcess = await webcontainerInstance.spawn('npm', ['install']);
+    installProcess.output.pipeTo(new WritableStream({
+      write(data) {
+        console.log('[npm install]', data);
+      },
+    }));
+
+    const installExitCode = await installProcess.exit;
+    if (installExitCode !== 0) {
+      console.error('npm install failed');
+      return;
+    }
+
+    // サーバー起動
+    await webcontainerInstance.spawn('npm', ['start']);
+
+    // サーバーが準備できたらプレビューを表示
+    webcontainerInstance.on('server-ready', (port, url) => {
+      console.log(`Server ready at ${url}`);
+      previewIframe.src = url;
+    });
+  });
+}
+
+main().catch(console.error);
