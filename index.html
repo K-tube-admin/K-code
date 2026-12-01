@@ -8,14 +8,28 @@
 </head>
 <body>
   <div id="app">
-    <div class="container">
-      <div class="editor">
-        <textarea id="code-editor">console.log("Hello from WebContainer!");</textarea>
+    <!-- 左：ファイルツリー -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <span>Files</span>
+        <button id="new-file-btn" title="New file">+</button>
+      </div>
+      <ul id="file-list"></ul>
+    </aside>
+
+    <!-- 中央：エディタ -->
+    <div class="editor">
+      <div class="editor-header">
+        <span id="current-filename">index.js</span>
+        <button id="delete-file-btn" title="Delete file">🗑</button>
         <button id="run-btn">Run</button>
       </div>
-      <div class="preview">
-        <iframe id="preview-iframe"></iframe>
-      </div>
+      <textarea id="code-editor"></textarea>
+    </div>
+
+    <!-- 右：プレビュー -->
+    <div class="preview">
+      <iframe id="preview-iframe"></iframe>
     </div>
   </div>
   <script type="module" src="/main.js"></script>
