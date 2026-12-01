@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web OS Prototype</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="container">
+      <div class="editor">
+        <textarea id="code-editor">console.log("Hello from WebContainer!");</textarea>
+        <button id="run-btn">Run</button>
+      </div>
+      <div class="preview">
+        <iframe id="preview-iframe"></iframe>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/main.js"></script>
+</body>
+</html>
