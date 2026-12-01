@@ -4,15 +4,17 @@ import { openDB } from 'idb';
 /** @type {WebContainer} */
 let webcontainerInstance;
 
-/** @type {HTMLTextAreaElement} */
 const codeEditor = document.querySelector('#code-editor');
-/** @type {HTMLIFrameElement} */
 const previewIframe = document.querySelector('#preview-iframe');
-/** @type {HTMLButtonElement} */
 const runBtn = document.querySelector('#run-btn');
+const fileListEl = document.querySelector('#file-list');
+const currentFilenameEl = document.querySelector('#current-filename');
+const newFileBtn = document.querySelector('#new-file-btn');
+const deleteFileBtn = document.querySelector('#delete-file-btn');
 
-// デフォルトのコード（IndexedDBに何も保存されていない場合に使用）
-const DEFAULT_CODE = `
+// デフォルトのファイル群
+const DEFAULT_FILES = {
+  'index.js': `
 import { createServer } from 'node:http';
 const server = createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -21,81 +23,128 @@ const server = createServer((req, res) => {
 server.listen(3000, () => {
   console.log('Server running at http://localhost:3000');
 });
-`.trim();
+`.trim(),
+};
 
-// IndexedDB データベースを開く（バージョン1、settingsストアを作成）
+// IndexedDB
 const dbPromise = openDB('web-os-db', 1, {
   upgrade(db) {
     db.createObjectStore('settings');
   },
 });
 
-async function main() {
-  // 1. IndexedDB から保存済みコードを読み出す（なければデフォルト）
+// 状態
+let files = { ...DEFAULT_FILES };
+let activeFile = 'index.js';
+
+async function saveFiles() {
   const db = await dbPromise;
-  const savedCode = (await db.get('settings', 'code')) || DEFAULT_CODE;
+  await db.put('settings', files, 'files');
+  await db.put('settings', activeFile, 'activeFile');
+}
 
-  // 2. エディタに反映
-  codeEditor.value = savedCode;
+function renderFileList() {
+  fileListEl.innerHTML = '';
+  for (const name of Object.keys(files)) {
+    const li = document.createElement('li');
+    li.textContent = name;
+    if (name === activeFile) li.classList.add('active');
+    li.addEventListener('click', () => selectFile(name));
+    fileListEl.appendChild(li);
+  }
+}
 
-  // 3. WebContainer を起動
+async function selectFile(name) {
+  // 現在のエディタ内容をファイル群に反映
+  files[activeFile] = codeEditor.value;
+  activeFile = name;
+  codeEditor.value = files[name] ?? '';
+  currentFilenameEl.textContent = name;
+  renderFileList();
+  await saveFiles();
+  // WebContainer にも書き込み（起動済みなら）
+  if (webcontainerInstance) {
+    await webcontainerInstance.fs.writeFile(`/${name}`, codeEditor.value);
+  }
+}
+
+async function main() {
+  // IndexedDB から読み出し
+  const db = await dbPromise;
+  const savedFiles = await db.get('settings', 'files');
+  const savedActive = await db.get('settings', 'activeFile');
+  if (savedFiles) files = savedFiles;
+  if (savedActive && files[savedActive] !== undefined) activeFile = savedActive;
+  else if (!files[activeFile]) activeFile = Object.keys(files)[0];
+
+  codeEditor.value = files[activeFile] ?? '';
+  currentFilenameEl.textContent = activeFile;
+  renderFileList();
+
+  // WebContainer 起動
   webcontainerInstance = await WebContainer.boot();
 
-  // 4. 初期ファイルをマウント（index.js は保存済みコードを使用）
-  const files = {
+  // マウント用にファイルを変換
+  const mountFiles = {
     'package.json': {
       file: {
         contents: JSON.stringify({
           name: 'web-os-app',
           type: 'module',
-          scripts: {
-            start: 'node index.js',
-          },
+          scripts: { start: 'node index.js' },
         }, null, 2),
       },
     },
-    'index.js': {
-      file: {
-        contents: savedCode,
-      },
-    },
   };
-  await webcontainerInstance.mount(files);
+  for (const [name, contents] of Object.entries(files)) {
+    mountFiles[name] = { file: { contents } };
+  }
+  await webcontainerInstance.mount(mountFiles);
 
-  // 5. エディタの内容を IndexedDB と WebContainer の両方に同期
+  // エディタ入力 → 保存 + WebContainer 同期
   codeEditor.addEventListener('input', async () => {
-    const currentCode = codeEditor.value;
-    // IndexedDB に保存
-    await db.put('settings', currentCode, 'code');
-    // WebContainer のファイルシステムにも書き込み
-    await webcontainerInstance.fs.writeFile('/index.js', currentCode);
+    files[activeFile] = codeEditor.value;
+    await saveFiles();
+    await webcontainerInstance.fs.writeFile(`/${activeFile}`, codeEditor.value);
   });
 
-  // 6. 「Run」ボタンで npm install → npm start を実行
+  // 新規ファイル作成
+  newFileBtn.addEventListener('click', async () => {
+    const name = prompt('New file name:');
+    if (!name || files[name] !== undefined) return;
+    files[name] = '';
+    await selectFile(name);
+  });
+
+  // ファイル削除
+  deleteFileBtn.addEventListener('click', async () => {
+    if (Object.keys(files).length <= 1) return;
+    if (!confirm(`Delete ${activeFile}?`)) return;
+    await webcontainerInstance.fs.rm(`/${activeFile}`).catch(() => {});
+    delete files[activeFile];
+    activeFile = Object.keys(files)[0];
+    codeEditor.value = files[activeFile] ?? '';
+    currentFilenameEl.textContent = activeFile;
+    renderFileList();
+    await saveFiles();
+  });
+
+  // Run
   runBtn.addEventListener('click', async () => {
-    // 依存関係のインストール
     const installProcess = await webcontainerInstance.spawn('npm', ['install']);
     installProcess.output.pipeTo(new WritableStream({
-      write(data) {
-        console.log('[npm install]', data);
-      },
+      write(data) { console.log('[npm install]', data); },
     }));
-
-    const installExitCode = await installProcess.exit;
-    if (installExitCode !== 0) {
+    if (await installProcess.exit !== 0) {
       console.error('npm install failed');
       return;
     }
 
-    // サーバー起動（出力も拾う）
     const startProcess = await webcontainerInstance.spawn('npm', ['start']);
     startProcess.output.pipeTo(new WritableStream({
-      write(data) {
-        console.log('[npm start]', data);
-      },
+      write(data) { console.log('[npm start]', data); },
     }));
 
-    // サーバーが準備できたらプレビューを表示
     webcontainerInstance.on('server-ready', (port, url) => {
       console.log(`Server ready at ${url}`);
       previewIframe.src = url;
