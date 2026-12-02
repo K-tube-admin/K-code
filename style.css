@@ -261,3 +261,52 @@ body {
   border: none;
   width: 100%;
 }
+
+/* タスクバー（deskpaneのDockを上書き） */
+.dp-dock {
+  background: rgba(243, 243, 243, 0.85) !important;
+  backdrop-filter: blur(60px) saturate(125%);
+  border-top: 1px solid rgba(0, 0, 0, 0.08) !important;
+  height: 48px !important;
+}
+
+.dp-dock-item {
+  border-radius: 4px !important;
+  transition: background 0.15s !important;
+}
+
+.dp-dock-item:hover {
+  background: rgba(0, 0, 0, 0.06) !important;
+}
+
+.dp-dock-item svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* ウィンドウ角丸 */
+.dp-window {
+  border-radius: 8px !important;
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12) !important;
+  overflow: hidden !important;
+}
+
+/* エクスプローラー */
+.explorer-window { display: flex; height: 100%; background: rgba(255,255,255,0.95); }
+.explorer-sidebar { width: 180px; padding: 8px; border-right: 1px solid rgba(0,0,0,0.08); }
+.explorer-sidebar-item { padding: 6px 10px; border-radius: 4px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.explorer-main { flex: 1; padding: 8px; overflow-y: auto; }
+.explorer-file-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 4px; font-size: 13px; cursor: default; }
+.explorer-file-item:hover { background: rgba(0,0,0,0.04); }
+.explorer-file-item svg { width: 16px; height: 16px; }
+
+/* コマンドプロンプト */
+.cmd-window { height: 100%; background: #0c0c0c; padding: 8px; box-sizing: border-box; }
+.cmd-window .xterm { height: 100%; }
+
+/* ブラウザ */
+.browser-window { display: flex; flex-direction: column; height: 100%; background: #fff; }
+.browser-toolbar { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid rgba(0,0,0,0.08); }
+.browser-url-input { flex: 1; padding: 6px 12px; border: 1px solid rgba(0,0,0,0.08); border-radius: 4px; font-size: 13px; }
+.browser-iframe { flex: 1; border: none; width: 100%; }
