@@ -310,3 +310,33 @@ body {
 .browser-toolbar { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid rgba(0,0,0,0.08); }
 .browser-url-input { flex: 1; padding: 6px 12px; border: 1px solid rgba(0,0,0,0.08); border-radius: 4px; font-size: 13px; }
 .browser-iframe { flex: 1; border: none; width: 100%; }
+
+  /* deskpane ウィンドウ角丸・影 */
+.dp-window {
+  border-radius: 8px !important;
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12) !important;
+  overflow: hidden !important;
+}
+
+/* Dock（タスクバー）Windows 11風 */
+.dp-dock {
+  background: rgba(243, 243, 243, 0.85) !important;
+  backdrop-filter: blur(60px) saturate(125%);
+  border-top: 1px solid rgba(0, 0, 0, 0.08) !important;
+  height: 48px !important;
+}
+
+.dp-dock-item {
+  border-radius: 4px !important;
+  transition: background 0.15s !important;
+}
+
+.dp-dock-item:hover {
+  background: rgba(0, 0, 0, 0.06) !important;
+}
+
+.dp-dock-item svg {
+  width: 24px;
+  height: 24px;
+}
