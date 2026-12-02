@@ -95,3 +95,169 @@ body {
 .explorer-list li:hover {
   background: #2a2d2e;
 }
+
+/* Windows 11 Fluent Design 風ベース */
+:root {
+  --win11-bg: #f3f3f3;
+  --win11-surface: rgba(255, 255, 255, 0.7);
+  --win11-acrylic: rgba(243, 243, 243, 0.85);
+  --win11-border: rgba(0, 0, 0, 0.08);
+  --win11-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
+  --win11-radius-window: 8px;
+  --win11-radius-control: 4px;
+  --win11-text: #1a1a1a;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  background: linear-gradient(135deg, #e8e8e8 0%, #d0d0d0 100%);
+  color: var(--win11-text);
+  overflow: hidden;
+}
+
+#desktop {
+  width: 100vw;
+  height: 100vh;
+  position: relative;
+}
+
+/* deskpane ウィンドウの上書き */
+[class*="dp-window"] {
+  border-radius: var(--win11-radius-window) !important;
+  border: 1px solid var(--win11-border) !important;
+  box-shadow: var(--win11-shadow) !important;
+  overflow: hidden !important;
+  background: var(--win11-surface) !important;
+  backdrop-filter: blur(60px) saturate(125%);
+  -webkit-backdrop-filter: blur(60px) saturate(125%);
+}
+
+/* タスクバー風（deskpaneにはないので自前で追加する場合のスタイル） */
+.win11-taskbar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  background: var(--win11-acrylic);
+  backdrop-filter: blur(60px) saturate(125%);
+  border-top: 1px solid var(--win11-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  z-index: 10000;
+}
+
+.win11-taskbar-icon {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--win11-radius-control);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.win11-taskbar-icon:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.win11-taskbar-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* エクスプローラー */
+.explorer-window {
+  display: flex;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.explorer-sidebar {
+  width: 180px;
+  padding: 8px;
+  border-right: 1px solid var(--win11-border);
+  overflow-y: auto;
+}
+
+.explorer-sidebar-item {
+  padding: 6px 10px;
+  border-radius: var(--win11-radius-control);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.explorer-sidebar-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.explorer-sidebar-item.active {
+  background: rgba(0, 120, 212, 0.12);
+}
+
+.explorer-main {
+  flex: 1;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.explorer-file-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--win11-radius-control);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.explorer-file-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* コマンドプロンプト */
+.cmd-window {
+  height: 100%;
+  background: #0c0c0c;
+  color: #cccccc;
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 14px;
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+/* ブラウザ */
+.browser-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #fff;
+}
+
+.browser-toolbar {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--win11-border);
+  align-items: center;
+}
+
+.browser-url-input {
+  flex: 1;
+  padding: 6px 12px;
+  border: 1px solid var(--win11-border);
+  border-radius: var(--win11-radius-control);
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.browser-iframe {
+  flex: 1;
+  border: none;
+  width: 100%;
+}
