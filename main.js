@@ -2,18 +2,17 @@ import { WebContainer } from '@webcontainer/api';
 import { createFS } from 'idb-vfs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { WindowManager } from 'deskpane';
 import { Desktop } from 'deskpane/desktop';
+import { WindowManager } from 'deskpane';
 import { openDB } from 'idb';
 
-// CSSはdeskpane公式推奨パス
 import 'deskpane/styles/deskpane.css';
 import 'deskpane/styles/deskpane-desktop.css';
+import 'deskpane/styles/deskpane-workspace.css';
 import 'deskpane/themes/light.css';
 import '@xterm/xterm/css/xterm.css';
 import './style.css';
 
-// SVGアイコン（絵文字禁止）
 const ICONS = {
   explorer: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>`,
   cmd: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>`,
@@ -27,21 +26,45 @@ let activeFileId = null;
 let activeFilePath = '/index.js';
 let cmdTerminal = null;
 let cmdShellProcess = null;
-let currentCwd = '/home/project';
 let browserIframe = null;
 
-// ... (DEFAULT_FILES, stateDb は既存のまま)
+const DEFAULT_FILES = {
+  '/index.js': `
+import { createServer } from 'node:http';
+const server = createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html' });
+  res.end('<h1>Hello from WebContainer Server!</h1>');
+});
+server.listen(3000, () => {
+  console.log('Server running at http://localhost:3000');
+});
+`.trim(),
+};
+
+const stateDb = openDB('web-os-state', 1, {
+  upgrade(db) { db.createObjectStore('state'); },
+});
 
 async function main() {
   vfs = await createFS({ sessionId: 'web-os' });
 
-  // デフォルトファイル投入（既存ロジック維持）
-  // ...
+  for (const [path, contents] of Object.entries(DEFAULT_FILES)) {
+    try {
+      const file = await vfs.createFile(path, contents);
+      if (path === '/index.js') activeFileId = file.id;
+    } catch (e) {
+      const db = await stateDb;
+      const savedId = await db.get('state', `id:${path}`);
+      if (savedId && path === '/index.js') activeFileId = savedId;
+    }
+  }
+  const db = await stateDb;
+  if (activeFileId) await db.put('state', activeFileId, 'id:/index.js');
 
   webcontainerInstance = await WebContainer.boot();
   await syncVfsToWebContainer();
 
-  // Desktop + Dock（タスクバー）をdeskpaneで構築
+  // ★ deskpane 正しい初期化
   desktop = new Desktop({
     container: document.querySelector('#desktop'),
     dock: { position: 'bottom' },
@@ -51,38 +74,78 @@ async function main() {
   wm = new WindowManager({
     container: desktop.getElement(),
     isolated: true,
+    injectStyles: false,
   });
 
-  // タスクバーアイテムを登録
-  const dock = desktop.getDock();
-  dock.add({ id: 'explorer', label: 'エクスプローラー', icon: ICONS.explorer, action: () => openExplorer() });
-  dock.add({ id: 'cmd', label: 'コマンド プロンプト', icon: ICONS.cmd, action: () => openCmd() });
-  dock.add({ id: 'browser', label: 'ブラウザ', icon: ICONS.browser, action: () => openBrowser() });
+  // ★ Dock とウィンドウを同期（これがグレー画面の直接原因）
+  desktop.syncDockWithWindows(wm);
+
+  // Dock にアイコンを追加
+  desktop.addIcon({
+    id: 'explorer',
+    label: 'エクスプローラー',
+    icon: ICONS.explorer,
+    action: () => openExplorer(),
+  });
+  desktop.addIcon({
+    id: 'cmd',
+    label: 'コマンド プロンプト',
+    icon: ICONS.cmd,
+    action: () => openCmd(),
+  });
+  desktop.addIcon({
+    id: 'browser',
+    label: 'ブラウザ',
+    icon: ICONS.browser,
+    action: () => openBrowser(),
+  });
 
   // 初期ウィンドウを開く
   openExplorer();
   openCmd();
   openBrowser();
 
-  // server-ready をグローバルに監視（ブラウザウィンドウのiframeに反映）
+  // server-ready でブラウザの iframe に URL をセット
   webcontainerInstance.on('server-ready', (port, url) => {
     if (browserIframe) browserIframe.src = url;
   });
+
+  // VFSイベント → WebContainer 同期
+  vfs.on('FILE_CREATED', async (e) => {
+    const content = await vfs.readFile(e.detail.file.id);
+    await webcontainerInstance.fs.writeFile(e.detail.file.path, content);
+    refreshExplorer();
+  });
+  vfs.on('FILE_UPDATED', async (e) => {
+    const content = await vfs.readFile(e.detail.file.id);
+    await webcontainerInstance.fs.writeFile(e.detail.file.path, content);
+  });
 }
 
-// エクスプローラー（2ペイン + 右クリックメニュー）
+async function syncVfsToWebContainer() {
+  const mountFiles = {
+    'package.json': {
+      file: { contents: JSON.stringify({ name: 'web-os-app', type: 'module', scripts: { start: 'node index.js' } }, null, 2) },
+    },
+  };
+  if (activeFileId) {
+    const content = await vfs.readFile(activeFileId);
+    mountFiles['index.js'] = { file: { contents: content } };
+  }
+  await webcontainerInstance.mount(mountFiles);
+}
+
+// エクスプローラー
 async function openExplorer() {
   if (wm.getState('explorer')) { wm.focus('explorer'); return; }
 
   const wrapper = document.createElement('div');
   wrapper.className = 'explorer-window';
 
-  // 左ペイン（簡易ツリー）
   const sidebar = document.createElement('div');
   sidebar.className = 'explorer-sidebar';
   sidebar.innerHTML = `<div class="explorer-sidebar-item active">${ICONS.folder} ルート</div>`;
 
-  // 右ペイン（ファイル一覧）
   const mainPane = document.createElement('div');
   mainPane.className = 'explorer-main';
   mainPane.id = 'explorer-file-list';
@@ -91,7 +154,17 @@ async function openExplorer() {
   wrapper.appendChild(mainPane);
   await refreshExplorerList(mainPane);
 
-  wm.open({ id: 'explorer', title: 'エクスプローラー', content: wrapper, x: 40, y: 40, width: 560, height: 420 });
+  wm.open({
+    id: 'explorer',
+    title: 'エクスプローラー',
+    content: wrapper,
+    x: 40, y: 40, width: 560, height: 420,
+  });
+}
+
+async function refreshExplorer() {
+  const el = document.querySelector('#explorer-file-list');
+  if (el) await refreshExplorerList(el);
 }
 
 async function refreshExplorerList(container) {
@@ -107,21 +180,20 @@ async function refreshExplorerList(container) {
     item.innerHTML = `${ICONS.file}<span>${path.slice(1)}</span>`;
     if (id === activeFileId) item.style.background = 'rgba(0,120,212,0.12)';
 
-    // ダブルクリックでエディタに（既存連携維持）
     item.addEventListener('dblclick', async () => {
       activeFileId = id;
       activeFilePath = path;
       await refreshExplorerList(container);
     });
 
-    // 右クリックメニュー（Windows 11風の簡易版）
     item.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       showContextMenu(e.clientX, e.clientY, [
         { label: '開く', action: () => { activeFileId = id; activeFilePath = path; } },
-        { label: '名前の変更', action: async () => { /* VFSのrenameは未実装のためalert */ alert('未実装'); } },
-        { label: '削除', action: async () => { /* VFSの削除 */ } },
+        { label: '名前の変更', action: async () => { alert('未実装'); } },
+        { label: '削除', action: async () => { await vfs.deleteFile(id); await db.delete('state', `id:${path}`); refreshExplorerList(container); } },
         { label: 'パスをコピー', action: () => navigator.clipboard.writeText(path) },
+        { label: 'このフォルダで cd', action: () => cdToFolder('/home/project') },
       ]);
     });
 
@@ -129,7 +201,6 @@ async function refreshExplorerList(container) {
   }
 }
 
-// コンテキストメニュー（汎用）
 function showContextMenu(x, y, items) {
   const existing = document.querySelector('.win11-context-menu');
   if (existing) existing.remove();
@@ -153,7 +224,7 @@ function showContextMenu(x, y, items) {
   setTimeout(() => document.addEventListener('click', close), 0);
 }
 
-// コマンドプロンプト（cd対応）
+// コマンドプロンプト
 async function openCmd() {
   if (wm.getState('cmd')) { wm.focus('cmd'); return; }
 
@@ -170,9 +241,13 @@ async function openCmd() {
   cmdTerminal.open(wrapper);
   fitAddon.fit();
 
-  wm.open({ id: 'cmd', title: 'コマンド プロンプト', content: wrapper, x: 200, y: 140, width: 640, height: 400 });
+  wm.open({
+    id: 'cmd',
+    title: 'コマンド プロンプト',
+    content: wrapper,
+    x: 200, y: 140, width: 640, height: 400,
+  });
 
-  // シェル起動（既存ロジック）
   if (!cmdShellProcess) {
     cmdShellProcess = await webcontainerInstance.spawn('jsh', {
       terminal: { cols: cmdTerminal.cols, rows: cmdTerminal.rows },
@@ -184,11 +259,21 @@ async function openCmd() {
     cmdTerminal.onData((data) => input.write(data));
   }
 
-  // リサイズ対応
   new ResizeObserver(() => fitAddon.fit()).observe(wrapper);
 }
 
-// ブラウザ（WebContainerのserver-ready URLを表示）
+async function cdToFolder(folderPath) {
+  if (!cmdShellProcess) {
+    await openCmd();
+    await new Promise(r => setTimeout(r, 500));
+  }
+  const input = cmdShellProcess.input.getWriter();
+  await input.write(`cd ${folderPath}\r`);
+  input.releaseLock();
+  if (cmdTerminal) cmdTerminal.focus();
+}
+
+// ブラウザ
 async function openBrowser() {
   if (wm.getState('browser')) { wm.focus('browser'); return; }
 
@@ -202,9 +287,9 @@ async function openBrowser() {
   urlInput.className = 'browser-url-input';
   urlInput.placeholder = 'WebContainerのURLが自動で入ります';
 
-  // ブラウザの「更新」ボタン（現在のiframeをリロード）
   const refreshBtn = document.createElement('button');
   refreshBtn.textContent = '更新';
+  refreshBtn.style.cssText = 'padding:6px 16px;border:1px solid rgba(0,0,0,0.08);border-radius:4px;cursor:pointer;';
   refreshBtn.addEventListener('click', () => {
     if (browserIframe) browserIframe.src = browserIframe.src;
   });
@@ -217,22 +302,12 @@ async function openBrowser() {
   wrapper.appendChild(toolbar);
   wrapper.appendChild(browserIframe);
 
-  wm.open({ id: 'browser', title: 'ブラウザ', content: wrapper, x: 360, y: 240, width: 700, height: 480 });
-
-  // 既にserver-readyが発火済みならURLを反映
-  // （main()で登録したリスナーがbrowserIframeにセットする）
-  if (browserIframe.src) urlInput.value = browserIframe.src;
+  wm.open({
+    id: 'browser',
+    title: 'ブラウザ',
+    content: wrapper,
+    x: 360, y: 240, width: 700, height: 480,
+  });
 }
 
-// cd連携：エクスプローラーのフォルダ右クリックからコマンドプロンプトのcwdを変更
-// （簡易実装：jshにcdコマンドを送信）
-async function cdToFolder(folderPath) {
-  if (!cmdShellProcess) {
-    await openCmd();
-    await new Promise(r => setTimeout(r, 500)); // シェル起動待ち
-  }
-  const input = cmdShellProcess.input.getWriter();
-  await input.write(`cd ${folderPath}\r`);
-  input.releaseLock();
-  if (cmdTerminal) cmdTerminal.focus();
-}
+main().catch(console.error);
